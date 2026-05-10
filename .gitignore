@@ -1,0 +1,23 @@
+# Build artifacts
+/deploy/
+/build/
+/dist/
+*.egg-info/
+*.pyc
+__pycache__/
+*.whl
+
+# Virtual environments
+venv/
+.venv/
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+
+# pytest
+.pytest_cache/
+
+# Server temp dirs (would be ephemeral anyway)
+/tmp/demucs-mlx-*/
