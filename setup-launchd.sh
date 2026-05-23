@@ -49,6 +49,8 @@ write_plist() {
         <string>0.0.0.0</string>
         <key>DEMUCS_MLX_PORT</key>
         <string>8787</string>
+        <key>ESSENTIA_MODELS_DIR</key>
+        <string>/Volumes/OWC Envoy Ultra/shared/music/essentia_mac_indexer/models</string>
         <key>PYTHONUNBUFFERED</key>
         <string>1</string>
     </dict>

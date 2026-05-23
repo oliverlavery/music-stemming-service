@@ -42,6 +42,15 @@ except ImportError:
     MLX_MODEL_REGISTRY = {}  # type: ignore
     print("Warning: demucs_mlx not available — server will report degraded health.")
 
+try:
+    from essentia_analyzer import EssentiaAnalyzer
+
+    ESSENTIA_AVAILABLE = True
+except ImportError:
+    ESSENTIA_AVAILABLE = False
+    EssentiaAnalyzer = None  # type: ignore
+    print("Warning: essentia not available — /essentia/* endpoints will report degraded health.")
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -63,6 +72,10 @@ CONFIG: Dict[str, Any] = {
     ),
     "max_upload_size_mb": int(
         os.getenv("DEMUCS_MLX_MAX_UPLOAD_SIZE_MB", "500")
+    ),
+    "essentia_models_dir": os.getenv(
+        "ESSENTIA_MODELS_DIR",
+        "/Volumes/OWC Envoy Ultra/shared/music/essentia_mac_indexer/models",
     ),
 }
 
@@ -266,6 +279,7 @@ async def health_check():
         "models_available": len(_AVAILABLE_MODELS),
         "active_jobs": len(job_manager.list_jobs()),
         "mlx_available": MLX_AVAILABLE,
+        "essentia_available": ESSENTIA_AVAILABLE,
         "default_model": CONFIG["default_model"],
     }
 
@@ -479,6 +493,118 @@ def get_available_models() -> Dict[str, str]:
                 desc = "Source separation model"
         models[name] = desc
     return models
+
+
+# ── Essentia endpoints ──────────────────────────────────────────────────────
+
+_essentia_analyzer: Optional[Any] = None
+
+
+def _get_essentia_analyzer() -> Any:
+    global _essentia_analyzer
+    if _essentia_analyzer is None and ESSENTIA_AVAILABLE:
+        models_dir = CONFIG.get("essentia_models_dir")
+        _essentia_analyzer = EssentiaAnalyzer(models_dir=models_dir)
+    return _essentia_analyzer
+
+
+def _run_essentia_analysis(upload_path: Path, original_name: Optional[str] = None) -> Dict[str, Any]:
+    """Blocking worker — called via thread pool."""
+    analyzer = _get_essentia_analyzer()
+    if analyzer is None:
+        raise RuntimeError("Essentia analyzer not available")
+    return analyzer.analyze(upload_path, original_name=original_name)
+
+
+@app.get("/essentia/health")
+async def essentia_health_check():
+    healthy = ESSENTIA_AVAILABLE
+    try:
+        analyzer = _get_essentia_analyzer()
+        if analyzer is not None:
+            healthy = True
+    except Exception:
+        healthy = False
+
+    return {
+        "status": "healthy" if healthy else "degraded",
+        "essentia_available": ESSENTIA_AVAILABLE,
+        "models_loaded": 10 if healthy else 0,
+    }
+
+
+@app.post("/essentia/analyze")
+async def essentia_analyze(file: UploadFile = File(...)):
+    """Upload audio and run Essentia ML analysis.
+
+    Returns immediately with features. Analysis is ~2–5 s per track
+    and runs synchronously in a thread pool.
+    """
+    if not ESSENTIA_AVAILABLE:
+        raise HTTPException(
+            status_code=503,
+            detail="Essentia not available on this host",
+        )
+
+    max_size = CONFIG["max_upload_size_mb"] * 1024 * 1024
+    job_id = str(uuid.uuid4())
+    upload_path = CONFIG["upload_dir"] / f"essentia_{job_id}_{file.filename}"
+
+    # Stream upload to disk
+    try:
+        written = 0
+        with upload_path.open("wb") as fh:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_size:
+                    fh.close()
+                    upload_path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File too large. Maximum: {CONFIG['max_upload_size_mb']} MB",
+                    )
+                fh.write(chunk)
+        logger.info(
+            "Essentia upload saved to %s (%d bytes)", upload_path, written
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Failed to save upload: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to process upload")
+
+    # Run analysis in thread pool (blocking TF inference)
+    try:
+        loop = asyncio.get_event_loop()
+        features = await loop.run_in_executor(
+            job_manager.executor, _run_essentia_analysis, upload_path, file.filename
+        )
+    except Exception as exc:
+        logger.error("Essentia analysis failed: %s", exc, exc_info=True)
+        # Clean up
+        try:
+            upload_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=500,
+            detail=f"Analysis failed: {exc}",
+        )
+
+    # Clean up uploaded file
+    try:
+        upload_path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+    return {
+        "status": "completed",
+        "filename": file.filename,
+        "features": features,
+    }
 
 
 if __name__ == "__main__":

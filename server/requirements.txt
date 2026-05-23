@@ -1,7 +1,9 @@
 fastapi>=0.104.0
 uvicorn[standard]>=0.24.0
 python-multipart>=0.0.6
-demucs-mlx @ git+https://github.com/CVue/demucs-mlx.git@main
+demucs-mlx[convert]>=1.4.0
+essentia-tensorflow==2.1b6.dev1173
 httpx>=0.25.0
 tqdm>=4.66.0
 pydantic>=2.5.0
+numpy<2
